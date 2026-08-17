@@ -1,0 +1,191 @@
+import { searchMetadata, searchStatistics } from './immich';
+import { decidedIdsAmong, getStats } from './decisions';
+import { getReviewTags } from './tags';
+import type {
+	ImmichAsset,
+	MetadataSearch,
+	QueueItem,
+	ReviewFilter
+} from '$lib/types';
+
+/**
+ * Builds the un-reviewed queue.
+ *
+ * Immich's search exposes `tagIds` as a positive filter only — there is no
+ * "assets NOT tagged X" predicate — so the un-reviewed set cannot be expressed
+ * as one query. We page through the filter server-side and subtract the IDs the
+ * local index says are already decided.
+ *
+ * Paging state lives with the client (it passes `nextPage` back), which keeps
+ * this module stateless and means a server restart mid-session is harmless.
+ */
+
+/** Assets fetched from Immich per page. */
+const PAGE_SIZE = 100;
+
+/** Minimum undecided cards to gather before returning. */
+const DEFAULT_WANT = 30;
+
+/**
+ * Cap on Immich round-trips per request, so a long stretch of already-reviewed
+ * assets returns "nothing here, ask again" instead of hanging.
+ */
+const MAX_PAGES_PER_REQUEST = 12;
+
+/** Turns Immich's "H:MM:SS.mmm" duration into seconds. */
+function parseDuration(duration: string | null | undefined): number | null {
+	if (!duration) return null;
+	const parts = duration.split(':').map(Number);
+	if (parts.some(Number.isNaN)) return null;
+
+	let seconds = 0;
+	for (const part of parts) seconds = seconds * 60 + part;
+	return seconds > 0 ? seconds : null;
+}
+
+function describeCamera(asset: ImmichAsset): string | null {
+	const make = asset.exifInfo?.make?.trim();
+	const model = asset.exifInfo?.model?.trim();
+	if (!make && !model) return null;
+	// Models are usually prefixed with the make already ("Apple iPhone 13").
+	if (make && model?.toLowerCase().startsWith(make.toLowerCase())) return model;
+	return [make, model].filter(Boolean).join(' ');
+}
+
+function describePlace(asset: ImmichAsset): string | null {
+	const { city, country } = asset.exifInfo ?? {};
+	const parts = [city, country].filter((part): part is string => Boolean(part?.trim()));
+	return parts.length > 0 ? parts.join(', ') : null;
+}
+
+function toQueueItem(asset: ImmichAsset): QueueItem {
+	return {
+		id: asset.id,
+		type: asset.type,
+		fileName: asset.originalFileName,
+		takenAt: asset.localDateTime || asset.fileCreatedAt,
+		width: asset.width ?? null,
+		height: asset.height ?? null,
+		durationSeconds: parseDuration(asset.duration),
+		isFavorite: asset.isFavorite,
+		camera: describeCamera(asset),
+		place: describePlace(asset),
+		sizeBytes: asset.exifInfo?.fileSizeInByte ?? null
+	};
+}
+
+/** Maps the app's filter onto Immich's MetadataSearchDto. */
+export async function buildSearch(filter: ReviewFilter): Promise<MetadataSearch> {
+	const search: MetadataSearch = {
+		// Oldest first by default: reviewing chronologically is far less
+		// disorienting than jumping around the library.
+		order: filter.order ?? 'asc',
+		size: PAGE_SIZE,
+		withExif: true,
+		// Only assets actually in the timeline; archived, hidden and locked assets
+		// have already been dealt with in some way.
+		visibility: 'timeline',
+		withDeleted: false
+	};
+
+	if (filter.type) search.type = filter.type;
+	if (filter.takenAfter) search.takenAfter = filter.takenAfter;
+	if (filter.takenBefore) search.takenBefore = filter.takenBefore;
+	if (filter.isFavorite !== undefined) search.isFavorite = filter.isFavorite;
+	if (filter.isNotInAlbum !== undefined) search.isNotInAlbum = filter.isNotInAlbum;
+	if (filter.albumIds?.length) search.albumIds = filter.albumIds;
+	if (filter.personIds?.length) search.personIds = filter.personIds;
+	if (filter.make) search.make = filter.make;
+	if (filter.model) search.model = filter.model;
+	if (filter.city) search.city = filter.city;
+	if (filter.country) search.country = filter.country;
+
+	// Audit mode: walk the discarded pile instead of the un-reviewed one.
+	if (filter.reviewDiscarded) {
+		const tags = await getReviewTags();
+		search.tagIds = [tags.discard.id];
+	}
+
+	return search;
+}
+
+export interface QueueBatch {
+	items: QueueItem[];
+	/** Page to request next, or null when the filter is exhausted. */
+	nextPage: number | null;
+	/** Total assets matching the filter, per Immich. */
+	total: number;
+	/** Local decision counts, for the progress readout. */
+	decided: number;
+	/** Assets skipped this request because they were already decided. */
+	skipped: number;
+}
+
+/**
+ * Gathers undecided assets, walking Immich pages until it has at least `want` of
+ * them.
+ *
+ * `want` is a floor, not a cap: every asset pulled from a page is returned, so
+ * `nextPage` can always be the next unfetched page. Trimming the tail and
+ * re-fetching that page instead would mean either handing back duplicates or
+ * tracking a sub-page offset, and getting that wrong loops forever.
+ */
+export async function getQueueBatch(
+	filter: ReviewFilter,
+	page = 1,
+	want = DEFAULT_WANT,
+	signal?: AbortSignal
+): Promise<QueueBatch> {
+	const search = await buildSearch(filter);
+	const items: QueueItem[] = [];
+	let currentPage = Math.max(1, page);
+	let total = 0;
+	let skipped = 0;
+	let exhausted = false;
+
+	for (let fetched = 0; fetched < MAX_PAGES_PER_REQUEST; fetched += 1) {
+		const assets = await searchMetadata({ ...search, page: currentPage }, signal);
+		total = assets.total;
+
+		if (assets.items.length === 0) {
+			exhausted = true;
+			break;
+		}
+
+		// In audit mode the discarded assets ARE the queue, so do not subtract them.
+		if (filter.reviewDiscarded) {
+			for (const asset of assets.items) items.push(toQueueItem(asset));
+		} else {
+			const decided = decidedIdsAmong(assets.items.map((asset) => asset.id));
+			for (const asset of assets.items) {
+				if (decided.has(asset.id)) skipped += 1;
+				else items.push(toQueueItem(asset));
+			}
+		}
+
+		const hasNextPage = assets.nextPage !== null && assets.nextPage !== undefined;
+		currentPage += 1;
+
+		if (!hasNextPage) {
+			exhausted = true;
+			break;
+		}
+		if (items.length >= want) break;
+	}
+
+	return {
+		items,
+		nextPage: exhausted ? null : currentPage,
+		total,
+		decided: getStats().total,
+		skipped
+	};
+}
+
+/** Total assets matching a filter, without paging through them. */
+export async function getFilterTotal(filter: ReviewFilter): Promise<number> {
+	const search = await buildSearch(filter);
+	const { size, page, order, withExif, ...rest } = search;
+	const stats = await searchStatistics(rest);
+	return stats.total;
+}
