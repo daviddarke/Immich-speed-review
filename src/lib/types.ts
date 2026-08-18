@@ -51,8 +51,12 @@ export interface ImmichAsset {
 	originalFileName: string;
 	fileCreatedAt: string;
 	localDateTime: string;
-	/** Video length as "H:MM:SS.mmm"; absent/zero for images. */
-	duration?: string | null;
+	/**
+	 * Video/gif length. The current spec documents an integer of milliseconds
+	 * (null for static images); older Immich releases returned a "H:MM:SS.mmm"
+	 * string. Both are still in the wild, so `parseDuration` handles either.
+	 */
+	duration?: string | number | null;
 	width?: number | null;
 	height?: number | null;
 	/** Blurhash-alike used as an instant placeholder while the preview loads. */

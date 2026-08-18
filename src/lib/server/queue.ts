@@ -32,9 +32,25 @@ const DEFAULT_WANT = 30;
  */
 const MAX_PAGES_PER_REQUEST = 12;
 
-/** Turns Immich's "H:MM:SS.mmm" duration into seconds. */
-function parseDuration(duration: string | null | undefined): number | null {
-	if (!duration) return null;
+/**
+ * Turns Immich's asset duration into seconds.
+ *
+ * Immich has shipped two shapes for this field and both are still in the wild:
+ * an integer of milliseconds (what the current spec documents, `null` for
+ * static images) and a "H:MM:SS.mmm" string (older releases). Accept either,
+ * and refuse to throw on anything else — a single odd asset must not 500 the
+ * whole queue and leave the reviewer staring at nothing.
+ */
+function parseDuration(duration: string | number | null | undefined): number | null {
+	if (duration === null || duration === undefined) return null;
+
+	if (typeof duration === 'number') {
+		if (!Number.isFinite(duration) || duration <= 0) return null;
+		return duration / 1000;
+	}
+
+	if (typeof duration !== 'string') return null;
+
 	const parts = duration.split(':').map(Number);
 	if (parts.some(Number.isNaN)) return null;
 

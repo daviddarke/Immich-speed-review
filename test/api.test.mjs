@@ -50,8 +50,22 @@ export async function run() {
 		JSON.stringify({ camera: first.items[0].camera, place: first.items[0].place })
 	);
 
-	const video = first.items.find((item) => item.type === 'VIDEO');
-	check("video duration is parsed from Immich's H:MM:SS.mmm", 12.48, video?.durationSeconds);
+	const videos = first.items.filter((item) => item.type === 'VIDEO');
+	const video = videos[0];
+	check(
+		'video duration is parsed from millisecond durations',
+		12.48,
+		videos.find((item) => item.fileName === 'VID_1004.mp4')?.durationSeconds
+	);
+	check(
+		"legacy H:MM:SS.mmm durations still parse (older Immich releases)",
+		12.48,
+		videos.find((item) => item.fileName === 'VID_1009.mp4')?.durationSeconds
+	);
+	checkTrue(
+		'images carry no duration',
+		first.items.every((item) => item.type !== 'IMAGE' || item.durationSeconds === null)
+	);
 
 	/* -------------------------------------------- filters reach Immich */
 

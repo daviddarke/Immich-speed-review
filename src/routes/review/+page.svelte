@@ -295,8 +295,14 @@
 
 <style>
 	main {
-		display: grid;
-		grid-template-rows: auto auto auto 1fr auto;
+		/*
+		 * Flex, not grid rows: the progress bar and the error banner are both
+		 * conditional, and positional `grid-template-rows` silently handed the
+		 * `1fr` to whichever child happened to land on it — collapsing the deck
+		 * to nothing whenever an element above it was absent.
+		 */
+		display: flex;
+		flex-direction: column;
 		gap: 10px;
 		height: 100dvh;
 		padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
@@ -310,6 +316,7 @@
 		grid-template-columns: auto 1fr;
 		align-items: center;
 		gap: 10px;
+		flex: 0 0 auto;
 	}
 
 	.back {
@@ -343,6 +350,7 @@
 	}
 
 	.progress {
+		flex: 0 0 auto;
 		height: 4px;
 		border-radius: 999px;
 		background: var(--surface-2);
@@ -358,6 +366,7 @@
 
 	.error {
 		display: flex;
+		flex: 0 0 auto;
 		gap: 8px;
 		align-items: center;
 		padding: 10px 12px;
@@ -374,7 +383,10 @@
 		font-size: 14px;
 	}
 
+	/* The deck takes every pixel the fixed-height rows above and below leave. */
 	.deck-area {
+		display: grid;
+		flex: 1 1 auto;
 		min-height: 0;
 	}
 
@@ -404,6 +416,7 @@
 
 	.hints {
 		margin: 0;
+		flex: 0 0 auto;
 		text-align: center;
 		font-size: 11px;
 		color: var(--text-dim);

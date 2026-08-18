@@ -57,7 +57,10 @@ const assets = Array.from({ length: ASSET_COUNT }, (_, i) => {
 		localDateTime: taken,
 		createdAt: taken,
 		updatedAt: taken,
-		duration: isVideo ? '0:00:12.480' : '0:00:00.00000',
+		// Milliseconds (null for images) is what the current spec documents, but
+		// older Immich releases returned "H:MM:SS.mmm" and users are still on them.
+		// Asset 9 keeps that legacy shape so both parse paths are exercised.
+		duration: isVideo ? (i === 9 ? '0:00:12.480' : 12_480) : null,
 		width: 4032,
 		height: 3024,
 		checksum: `sum${i}`,
@@ -106,11 +109,33 @@ function readBody(req) {
 	});
 }
 
-/** A tiny valid JPEG, so the proxy has real image bytes to stream. */
+/**
+ * A real, decodable 64x48 JPEG, so the proxy has genuine image bytes to stream.
+ *
+ * It must actually decode: a header-only stub still returns 200 and satisfies the
+ * API tests, but a browser fires `error` rather than `load`, so the card never
+ * reaches its `loaded` state and the image stays at `opacity: 0`. That looked
+ * exactly like a broken media proxy during manual checks.
+ */
 const JPEG = Buffer.from(
-	'/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDsxNDH/wAALCAABAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AmAA/9k=',
+		'/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKAC' +
+		'AAQAAAABAAAAQKADAAQAAAABAAAAMAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZ' +
+		'jwCyBOmACZjs+EJ+/8AAEQgAMABAAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIB' +
+		'AwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNE' +
+		'RUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfI' +
+		'ycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIB' +
+		'AgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpD' +
+		'REVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG' +
+		'x8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMABAQEBAQEBgQEBgkGBgYJDAkJCQkMDwwMDAwMDxIPDw8PDw8S' +
+		'EhISEhISEhUVFRUVFRkZGRkZHBwcHBwcHBwcHP/bAEMBBAUFBwcHDAcHDB0UEBQdHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0d' +
+		'HR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHf/dAAQABP/aAAwDAQACEQMRAD8A8Pjt6ux2/tV+O3q7Hb+1fcV654eDxJnx2/tV' +
+		'2O3q/Hb+1XY7evn69c+zweJM9Lf2q7Hb+1X47f2q7Hb+1fP1659lg8TsZ8dv7VdS39qvx29XY7f2r5+vXPs8HiT/0OHjt/ar' +
+		'sdvWhHb+1XI7f2r2cRXPzvB4koR2/tVyO39q0I7eriW/tXz1eufZ4PE7FCO3q5Hb+1aEdv7Vcjt/avn69c+yweJKEdv7Vcjt' +
+		'60Et/arkdv7V8/Xrn2eDxJ//0Vjt/arkdv7VoR2/tV2O39qxr1z8TweJM+O3q5Hb+1aEdv7Vdjt6+exFc+yweJ2M+O39quR2' +
+		'9aEdv7Vdjt/avnq9c+zweJM+O39quR2/tWhHb1djt/avn69c+zweJ2P/2Q==',
 	'base64'
 );
+
 /** 1MB standing in for a video, enough to exercise Range handling. */
 const VIDEO = Buffer.alloc(1024 * 1024, 0);
 
