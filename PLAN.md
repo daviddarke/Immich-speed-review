@@ -2,7 +2,7 @@
 
 Living document. Updated whenever the code changes — see the doc-sync rule in [CLAUDE.md](./CLAUDE.md).
 
-Last updated: 2026-08-18 (Docker packaging)
+Last updated: 2026-08-18 (progress counts)
 
 ## Goal
 
@@ -12,7 +12,7 @@ A fast, phone-friendly way to triage a large Immich library: one asset at a time
 
 | Phase | State |
 |---|---|
-| **1 — the review process** | Complete, 59 automated checks passing against a mock Immich |
+| **1 — the review process** | Complete, 70 automated checks passing against a mock Immich |
 | **2 — a good filtering system** | Not started |
 | **3 — package as a Docker image** | Built: multi-stage `Dockerfile` and a build-from-source `docker-compose.yml`. Smoke-tested in a container against the mock; **not yet run in Docker against a real Immich** |
 
@@ -66,6 +66,8 @@ Useful `MetadataSearchDto` fields, which drive Phase 2: `takenAfter`, `takenBefo
 
 `AssetResponseDto.duration` is documented as an integer of **milliseconds** (`null` for static images), but older Immich releases returned a `"H:MM:SS.mmm"` string and both are still deployed. The app accepts either — see the bug below.
 
+**`SearchAssetResponseDto.total` cannot be used.** The spec documents it as "Total number of matching assets"; a real v3.1.0 returns the size of the page instead — `size=1` gives `total=1`, `size=100` gives `total=100`, against a library of 55,226. `POST /search/statistics` (`StatisticsSearchDto`) is the only source of a real total, it accepts `tagIds`, and Immich ignores fields that DTO does not declare rather than rejecting them. See the bug below.
+
 Two behaviours relied on: `withDeleted` defaults false, so trashed assets never appear in the queue; and `AssetResponseDto.tags` is populated on search results in practice but is **not** in the spec's `required` list, so it is treated as a UI hint only, never as the basis for correctness.
 
 ## Phase 2 — filtering (not started)
@@ -100,6 +102,7 @@ Recorded because each was found by a test rather than by reading the code, and e
 | Queue paging never terminated | `nextPage` returned the same page forever once a page yielded more than `want` items. The client looped, collecting duplicates. | `want` became a floor rather than a cap: every asset pulled from a page is returned, so `nextPage` is always the next unfetched page. `src/lib/server/queue.ts` |
 | Cached tag ids went permanently stale | Deleting the `Review` tag in Immich (which removes both children) left the flusher retrying dead ids forever, backlog stuck, only a log line to show it. | `invalidateReviewTags()`; any 4xx on a tag write drops the cache so the retry recreates the tags. `src/lib/server/tags.ts`, `decisions.ts` |
 | Individually-rejected rows were never retried | When Immich rejected specific assets, their rows were bumped but nothing rescheduled a flush, so they sat unsynced until the next swipe. | A successful flush that leaves retryable rows schedules another attempt. `src/lib/server/decisions.ts` |
+| The progress readout was counting the page, not the library | The header read "86 left of 100" on a 55,226-asset library, and the progress bar was meaningless. `getQueueBatch` returned Immich's `assets.total`, which a real server sets to the size of the page — so "total" was always `PAGE_SIZE`. Worse, `remaining` subtracted the all-filters decision count from it, so both numbers were artefacts. The mock returned a true match count, matching the spec's *description*, so 59 passing checks proved nothing. | `total` is gone from the queue response entirely, so it cannot be misread again. New `POST /api/progress` -> `getFilterProgress()` runs three `/search/statistics` calls (all, `tagIds:[keep]`, `tagIds:[discard]`) for exact, filter-scoped counts; the client takes that snapshot once and subtracts its own decisions. The mock now returns `total: items.length` like a real server, which is what makes the regression checks meaningful. `src/lib/server/queue.ts`, `src/routes/api/progress/+server.ts`, `test/mock-immich.mjs` |
 | The deck collapsed to zero height | The review screen rendered its header, buttons and hints but no card, which looked exactly like images failing to load. `main` declared `grid-template-rows: auto auto auto 1fr auto` for five children, but the error banner is conditional — so with no error the deck landed on an `auto` row and `.hints` took the `1fr`. Since `.slot` is `position: absolute; inset: 0`, the card was in the DOM at zero height. | `main` is now a flex column with `flex: 1` on the deck area, so conditional children cannot steal the free space. Positional `grid-template-rows` and conditional children do not mix. `src/routes/review/+page.svelte` |
 | The mock's JPEG did not decode | The mock served a 187-byte JPEG with valid headers but no scan data. It satisfied every API assertion (200, `image/jpeg`), yet a browser fired `error` rather than `load`, so the card never reached `loaded` and the image stayed at `opacity: 0` — indistinguishable from a broken proxy while diagnosing the bug above. | The mock now serves a real, decodable 64×48 JPEG. A media fixture has to survive an actual decoder, not just a content-type check. `test/mock-immich.mjs` |
 | Asset duration was assumed to be a string | The first real Immich returned `duration` as an integer of milliseconds, so `duration.split(':')` threw and **every** `POST /api/queue` 500'd — the app was unusable against a real server despite a green suite. | `parseDuration()` now handles milliseconds-as-number and the legacy `"H:MM:SS.mmm"` string, and returns `null` for anything else instead of throwing. The mock now serves the millisecond shape, with one asset kept on the legacy string so both paths stay covered. `src/lib/server/queue.ts` |

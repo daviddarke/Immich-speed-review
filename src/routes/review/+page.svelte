@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import SwipeDeck from '$lib/components/SwipeDeck.svelte';
 	import { describeFilter, paramsToFilter } from '$lib/filter';
-	import type { Decision, QueueItem, ReviewFilter } from '$lib/types';
+	import type { Decision, FilterProgress, QueueItem, ReviewFilter } from '$lib/types';
 
 	/** Refill the deck once it drops to this many cards. */
 	const REFILL_AT = 8;
@@ -13,7 +13,6 @@
 	interface QueueBatch {
 		items: QueueItem[];
 		nextPage: number | null;
-		total: number;
 		decided: number;
 		skipped: number;
 	}
@@ -25,8 +24,7 @@
 
 	let items = $state<QueueItem[]>([]);
 	let nextPage = $state<number | null>(1);
-	let total = $state(0);
-	let decidedTotal = $state(0);
+	let progress = $state<FilterProgress | null>(null);
 	let loading = $state(false);
 	let busy = $state(false);
 	let errorMessage = $state<string | null>(null);
@@ -41,12 +39,17 @@
 	const exhausted = $derived(nextPage === null && items.length === 0);
 	const seen = $derived(session.keep + session.discard);
 	/**
-	 * `total` counts everything matching the filter and `decidedTotal` counts every
-	 * decision ever made, so this is an estimate: decisions recorded under other
-	 * filters are subtracted too. Good enough for a progress bar, and it never
-	 * needs an extra round-trip.
+	 * Exact, unlike the previous reading of `total` off the search response: real
+	 * Immich sets that field to the size of the page, so a 100-asset page reported
+	 * "100 left of 100" for a 55,000-asset library.
+	 *
+	 * The snapshot from /api/progress plus this session's own decisions. The only
+	 * thing changing those counts while the deck is open is the reviewer, and undo
+	 * puts the figure back because the session counters go down too. No polling.
 	 */
-	const remaining = $derived(Math.max(items.length, total - decidedTotal));
+	const total = $derived(progress?.total ?? 0);
+	const remaining = $derived(progress ? Math.max(0, progress.remaining - seen) : items.length);
+	const reviewed = $derived(progress ? Math.min(total, progress.reviewed + seen) : 0);
 
 	/* ------------------------------------------------------------------ */
 	/* Loading                                                            */
@@ -74,8 +77,6 @@
 				}
 
 				const batch: QueueBatch = await response.json();
-				total = batch.total;
-				decidedTotal = batch.decided;
 				nextPage = batch.nextPage;
 
 				// Dedupe: a re-fetched page can hand back an asset we already hold.
@@ -95,11 +96,36 @@
 		}
 	}
 
+	/**
+	 * The filter's true counts, fetched once. Deliberately not bundled into the
+	 * queue request: it costs three Immich statistics calls, and the deck must not
+	 * wait on a progress readout to become swipeable.
+	 */
+	async function loadProgress(): Promise<void> {
+		try {
+			const response = await fetch('/api/progress', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ filter })
+			});
+			if (response.ok) progress = await response.json();
+		} catch {
+			// The readout is a nicety; a missing one must not stop the reviewing.
+		}
+	}
+
 	// Initial fill, plus top-ups as the deck drains.
 	$effect(() => {
 		if (items.length <= REFILL_AT && nextPage !== null && !loading) {
 			void loadMore();
 		}
+	});
+
+	let askedForProgress = false;
+	$effect(() => {
+		if (askedForProgress) return;
+		askedForProgress = true;
+		void loadProgress();
 	});
 
 	// Warm the next few previews so a swipe reveals a loaded image, not a blank card.
@@ -120,7 +146,6 @@
 		items = items.filter((candidate) => candidate.id !== item.id);
 		undoStack = [...undoStack, { item, decision }].slice(-UNDO_LIMIT);
 		session = { ...session, [decision]: session[decision] + 1 };
-		decidedTotal += 1;
 		announcement = `${decision === 'keep' ? 'Kept' : 'Discarded'} ${item.fileName}`;
 
 		try {
@@ -136,7 +161,6 @@
 			items = [item, ...items];
 			undoStack = undoStack.filter((entry) => entry.item.id !== item.id);
 			session = { ...session, [decision]: Math.max(0, session[decision] - 1) };
-			decidedTotal = Math.max(0, decidedTotal - 1);
 			errorMessage = `Could not record that decision: ${
 				cause instanceof Error ? cause.message : String(cause)
 			}`;
@@ -171,7 +195,6 @@
 				...session,
 				[entry.decision]: Math.max(0, session[entry.decision] - 1)
 			};
-			decidedTotal = Math.max(0, decidedTotal - 1);
 			announcement = `Undid ${entry.decision} on ${entry.item.fileName}`;
 			errorMessage = null;
 		} catch (cause) {
@@ -230,12 +253,17 @@
 		<div class="titles">
 			<h1>{filterLabel}</h1>
 			<p class="counts">
-				{#if total > 0}
-					{remaining.toLocaleString()} left of {total.toLocaleString()}
-				{:else if loading}
-					Loading…
-				{:else}
+				{#if progress === null}
+					Counting…
+				{:else if total === 0}
 					No matches
+				{:else if filter.reviewDiscarded}
+					{remaining.toLocaleString()} of {total.toLocaleString()} in the discard pile
+				{:else}
+					{remaining.toLocaleString()} left of {total.toLocaleString()}
+					{#if progress.reviewed > 0}
+						· {progress.reviewed.toLocaleString()} reviewed before
+					{/if}
 				{/if}
 				{#if seen > 0}
 					· this session {session.keep} kept, {session.discard} discarded
@@ -250,9 +278,9 @@
 			role="progressbar"
 			aria-valuemin="0"
 			aria-valuemax={total}
-			aria-valuenow={decidedTotal}
+			aria-valuenow={reviewed}
 		>
-			<span style:width={`${Math.min(100, (decidedTotal / total) * 100)}%`}></span>
+			<span style:width={`${Math.min(100, (reviewed / total) * 100)}%`}></span>
 		</div>
 	{/if}
 

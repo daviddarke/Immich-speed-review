@@ -36,6 +36,7 @@ Rules for doing it well:
 - **`tagIds` is a positive filter only.** There is no "NOT tagged X" in Immich search. This is why the local index exists. Do not "simplify" it away.
 - **`AssetResponseDto.tags`** is populated on search results in practice but is not in the spec's `required` list. Treat it as a UI hint; never rely on it for correctness.
 - **`size` caps at 1000** on search endpoints.
+- **`SearchAssetResponseDto.total` is the page size, not the match count.** The spec calls it "Total number of matching assets"; a real v3.1.0 returns `total === count === size` (verified: `size=1` -> `total=1` against a 55,226-asset library). **Never** read a total from `/search/metadata` — `POST /search/statistics` is the only endpoint that answers it, and `getFilterProgress()` in `queue.ts` is the way in. The mock reproduces the real behaviour, not the spec's description.
 - **The Docker runtime stage copies `node_modules` from the build stage.** So anything added to `dependencies` must survive `npm prune --omit=dev`, and must not need a compiler at runtime — the runtime image has no toolchain. `adapter-node` leaves dependencies unbundled, which is why `node_modules` ships at all.
 - **`AssetResponseDto.duration` has two shapes in the wild.** The current spec documents an integer of milliseconds (`null` for static images); older releases returned a `"H:MM:SS.mmm"` string. `parseDuration()` accepts either and returns `null` rather than throwing for anything else — one odd asset must not 500 a whole queue batch.
 
@@ -44,7 +45,7 @@ Rules for doing it well:
 ```bash
 npm run dev -- --host   # dev server, reachable on the LAN
 npm run check           # typecheck (svelte-check); must be clean
-npm test                # build, then 59 checks against the mock Immich
+npm test                # build, then 70 checks against the mock Immich
 npm run mock-immich     # mock Immich alone, for poking at the UI by hand
 
 docker compose up -d --build   # build from source and run; no registry involved

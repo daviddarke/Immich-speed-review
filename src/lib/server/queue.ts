@@ -2,6 +2,7 @@ import { searchMetadata, searchStatistics } from './immich';
 import { decidedIdsAmong, getStats } from './decisions';
 import { getReviewTags } from './tags';
 import type {
+	FilterProgress,
 	ImmichAsset,
 	MetadataSearch,
 	QueueItem,
@@ -129,9 +130,7 @@ export interface QueueBatch {
 	items: QueueItem[];
 	/** Page to request next, or null when the filter is exhausted. */
 	nextPage: number | null;
-	/** Total assets matching the filter, per Immich. */
-	total: number;
-	/** Local decision counts, for the progress readout. */
+	/** Local decision counts, across every filter. */
 	decided: number;
 	/** Assets skipped this request because they were already decided. */
 	skipped: number;
@@ -155,14 +154,13 @@ export async function getQueueBatch(
 	const search = await buildSearch(filter);
 	const items: QueueItem[] = [];
 	let currentPage = Math.max(1, page);
-	let total = 0;
 	let skipped = 0;
 	let exhausted = false;
 
 	for (let fetched = 0; fetched < MAX_PAGES_PER_REQUEST; fetched += 1) {
 		const assets = await searchMetadata({ ...search, page: currentPage }, signal);
-		total = assets.total;
 
+		// Deliberately NOT reading `assets.total`: see getFilterProgress below.
 		if (assets.items.length === 0) {
 			exhausted = true;
 			break;
@@ -192,16 +190,50 @@ export async function getQueueBatch(
 	return {
 		items,
 		nextPage: exhausted ? null : currentPage,
-		total,
 		decided: getStats().total,
 		skipped
 	};
 }
 
-/** Total assets matching a filter, without paging through them. */
-export async function getFilterTotal(filter: ReviewFilter): Promise<number> {
+/**
+ * How much of a filter is left to review.
+ *
+ * These counts come from `POST /search/statistics`, NOT from the search results.
+ * Real Immich returns `SearchAssetResponseDto.total` equal to the number of items
+ * in the page, even though the spec describes it as "Total number of matching
+ * assets" — a 100-asset page reports `total: 100` whether the library holds 218
+ * matches or 55,000. Verified against a real server; the field is unusable.
+ *
+ * `reviewed` is exact rather than derived from the local index, because the index
+ * counts decisions across every filter and cannot say which of them match this
+ * one.
+ */
+export async function getFilterProgress(filter: ReviewFilter): Promise<FilterProgress> {
 	const search = await buildSearch(filter);
-	const { size, page, order, withExif, ...rest } = search;
-	const stats = await searchStatistics(rest);
-	return stats.total;
+	// StatisticsSearchDto has no size/page/order/withExif. Immich ignores unknown
+	// fields rather than rejecting them, but there is no reason to send noise.
+	const { size, page, order, withExif, ...base } = search;
+
+	// Audit mode already narrows to the discard tag, and `tagIds` is an AND, so
+	// asking how many of those are tagged Keep would be meaningless.
+	if (filter.reviewDiscarded) {
+		const { total } = await searchStatistics(base);
+		return { total, kept: 0, discarded: 0, reviewed: 0, remaining: total };
+	}
+
+	const tags = await getReviewTags();
+	const [all, kept, discarded] = await Promise.all([
+		searchStatistics(base),
+		searchStatistics({ ...base, tagIds: [tags.keep.id] }),
+		searchStatistics({ ...base, tagIds: [tags.discard.id] })
+	]);
+
+	const reviewed = kept.total + discarded.total;
+	return {
+		total: all.total,
+		kept: kept.total,
+		discarded: discarded.total,
+		reviewed,
+		remaining: Math.max(0, all.total - reviewed)
+	};
 }

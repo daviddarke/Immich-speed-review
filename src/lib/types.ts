@@ -159,8 +159,26 @@ export interface QueueResponse {
 	items: QueueItem[];
 	/** False once the underlying search is exhausted for this filter. */
 	hasMore: boolean;
-	/** Total assets matching the filter, per Immich. */
-	total: number;
-	/** How many of those we have already decided on locally. */
+	/** Decisions recorded locally, across every filter. */
 	decided: number;
+}
+
+/**
+ * Counts for one filter, from `POST /search/statistics`.
+ *
+ * Not available from the search results: real Immich sets
+ * `SearchAssetResponseDto.total` to the size of the page, not the number of
+ * matches. See `getFilterProgress()`.
+ */
+export interface FilterProgress {
+	/** Assets matching the filter. */
+	total: number;
+	/** Of those, how many already carry the keep tag. */
+	kept: number;
+	/** Of those, how many already carry the discard tag. */
+	discarded: number;
+	/** kept + discarded. */
+	reviewed: number;
+	/** total - reviewed, floored at zero. */
+	remaining: number;
 }

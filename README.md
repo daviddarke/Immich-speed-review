@@ -136,7 +136,7 @@ npm test          # build, then run every suite against a mock Immich
 npm run check     # typecheck
 ```
 
-59 checks across two suites:
+70 checks across two suites:
 
 - **`test/api.test.mjs`** — queue paging and filtering, decisions becoming tags, exclusion of decided assets, undo, decision-flipping moving the tag rather than adding a second, audit mode, media proxying including `Range`/206 for video seeking, input validation, resync.
 - **`test/resilience.test.mjs`** — deleting the index and having it rebuild from the tags; decisions surviving an Immich outage and flushing on recovery; and a standing assertion that no destructive call is ever issued.
@@ -164,7 +164,7 @@ src/
   routes/
     +page.svelte       filter and status screen
     review/            the swipe deck
-    api/               queue, decide, undo, stats, resync
+    api/               queue, progress, decide, undo, stats, resync
     media/[id]/        preview and video proxies (forwards Range)
     healthz/           for the Docker healthcheck
 test/                  mock Immich and the suites

@@ -159,6 +159,13 @@ export async function queueBatch(filter = {}, page = 1, want = 30) {
 	return response.json();
 }
 
+/** The filter's real counts, from /api/progress (three statistics calls). */
+export async function progressFor(filter = {}) {
+	const response = await appPost('/api/progress', { filter });
+	if (!response.ok) throw new Error(`progress ${response.status}: ${await response.text()}`);
+	return response.json();
+}
+
 export async function queueIds(count, filter = {}) {
 	const batch = await queueBatch(filter);
 	return batch.items.slice(0, count).map((item) => item.id);

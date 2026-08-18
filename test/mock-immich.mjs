@@ -177,7 +177,17 @@ function runSearch(search) {
 	});
 
 	return {
-		total: hits.length,
+		/*
+		 * `total` is the number of items in THIS PAGE, not the number of matches.
+		 *
+		 * That contradicts the spec, which describes it as "Total number of
+		 * matching assets" -- but it is what a real Immich v3.1.0 returns, verified
+		 * directly: size=1 -> total=1, size=100 -> total=100, against a library of
+		 * 55,226. Reproducing the spec here instead of reality is what let the app
+		 * ship a progress readout that said "100 left of 100" for a library of
+		 * thousands. /search/statistics is the only source of a real total.
+		 */
+		total: items.length,
 		count: items.length,
 		items,
 		nextPage: start + size < hits.length ? String(page + 1) : null

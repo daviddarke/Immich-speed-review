@@ -14,6 +14,7 @@ import {
 	checkTrue,
 	decide,
 	mockState,
+	progressFor,
 	queueBatch,
 	resetIndex,
 	sleep,
@@ -37,8 +38,27 @@ export async function run() {
 		first.items.length >= 30,
 		`got ${first.items.length}`
 	);
-	check('queue reports the filter total', 250, first.total);
 	check('queue starts with nothing decided', 0, first.decided);
+	checkTrue(
+		'queue does NOT report a total (Immich only gives a page-size one)',
+		first.total === undefined,
+		`got total=${first.total}`
+	);
+
+	// The bug this guards: Immich's search sets `total` to the page size, so a
+	// 100-asset page claimed a 100-asset library. The mock reproduces that, and
+	// /api/progress goes to /search/statistics instead.
+	const raw = await fetch(`${MOCK}/api/search/metadata`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', 'x-api-key': API_KEY },
+		body: JSON.stringify({ size: 10, visibility: 'timeline' })
+	}).then((response) => response.json());
+	check("Immich's search total is only the page size", 10, raw.assets.total);
+
+	const overall = await progressFor();
+	check('progress reports the real filter total', 250, overall.total);
+	check('progress starts with nothing reviewed', 0, overall.reviewed);
+	check('progress remaining is the whole filter', 250, overall.remaining);
 	checkTrue(
 		'queue is ordered oldest first by default',
 		first.items[0].takenAt < first.items.at(-1).takenAt,
@@ -70,17 +90,21 @@ export async function run() {
 	/* -------------------------------------------- filters reach Immich */
 
 	const videosOnly = await queueBatch({ type: 'VIDEO' });
+	const videoProgress = await progressFor({ type: 'VIDEO' });
 	checkTrue(
 		'type filter is applied server-side',
-		videosOnly.items.every((item) => item.type === 'VIDEO') && videosOnly.total === 50,
-		`total=${videosOnly.total}`
+		videosOnly.items.every((item) => item.type === 'VIDEO') && videoProgress.total === 50,
+		`progress total=${videoProgress.total}`
 	);
 
 	const dated = await queueBatch({ takenAfter: '2019-03-01T00:00:00.000Z' });
+	const datedProgress = await progressFor({ takenAfter: '2019-03-01T00:00:00.000Z' });
 	checkTrue(
 		'date filter is applied server-side',
-		dated.items.every((item) => item.takenAt >= '2019-03-01') && dated.total < 250,
-		`total=${dated.total}, first=${dated.items[0]?.takenAt}`
+		dated.items.every((item) => item.takenAt >= '2019-03-01') &&
+			datedProgress.total > 0 &&
+			datedProgress.total < 250,
+		`progress total=${datedProgress.total}, first=${dated.items[0]?.takenAt}`
 	);
 
 	/* --------------------------------------- decisions become Immich tags */
@@ -128,6 +152,20 @@ export async function run() {
 		second.items.filter((item) => decidedIds.has(item.id)).length
 	);
 	check('queue reports the decided count', 10, second.decided);
+
+	// The headline number the reviewer reads: it has to come down as tags land in
+	// Immich, and to be scoped to the filter rather than to the whole index.
+	const afterDeciding = await progressFor();
+	check('progress counts what Immich has tagged', 10, afterDeciding.reviewed);
+	check('progress splits keeps from discards', 6, afterDeciding.kept);
+	check('progress splits discards from keeps', 4, afterDeciding.discarded);
+	check('progress remaining drops by what was decided', 240, afterDeciding.remaining);
+	check('progress total is unchanged by deciding', 250, afterDeciding.total);
+
+	// Scoping: a filter matching only assets nobody has touched must read as
+	// untouched, even though the index holds ten decisions.
+	const untouched = await progressFor({ takenAfter: '2019-06-01T00:00:00.000Z' });
+	check('progress is scoped to the filter, not the whole index', 0, untouched.reviewed);
 
 	/* -------------------------------------------- nothing was destroyed */
 
@@ -180,10 +218,16 @@ export async function run() {
 	/* ------------------------------------------------------- audit mode */
 
 	const audit = await queueBatch({ reviewDiscarded: true });
+	const auditProgress = await progressFor({ reviewDiscarded: true });
 	checkTrue(
 		'audit mode lists exactly the discarded pile',
-		audit.items.length === 4 && audit.total === 4,
-		`items=${audit.items.length}, total=${audit.total}`
+		audit.items.length === 4 && auditProgress.total === 4,
+		`items=${audit.items.length}, progress total=${auditProgress.total}`
+	);
+	checkTrue(
+		'audit mode counts the pile as unreviewed, not as already done',
+		auditProgress.reviewed === 0 && auditProgress.remaining === auditProgress.total,
+		JSON.stringify(auditProgress)
 	);
 
 	/* ---------------------------------------------------- media proxying */
