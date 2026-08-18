@@ -36,14 +36,19 @@ Rules for doing it well:
 - **`tagIds` is a positive filter only.** There is no "NOT tagged X" in Immich search. This is why the local index exists. Do not "simplify" it away.
 - **`AssetResponseDto.tags`** is populated on search results in practice but is not in the spec's `required` list. Treat it as a UI hint; never rely on it for correctness.
 - **`size` caps at 1000** on search endpoints.
+- **The Docker runtime stage copies `node_modules` from the build stage.** So anything added to `dependencies` must survive `npm prune --omit=dev`, and must not need a compiler at runtime — the runtime image has no toolchain. `adapter-node` leaves dependencies unbundled, which is why `node_modules` ships at all.
+- **`AssetResponseDto.duration` has two shapes in the wild.** The current spec documents an integer of milliseconds (`null` for static images); older releases returned a `"H:MM:SS.mmm"` string. `parseDuration()` accepts either and returns `null` rather than throwing for anything else — one odd asset must not 500 a whole queue batch.
 
 ## Commands
 
 ```bash
 npm run dev -- --host   # dev server, reachable on the LAN
 npm run check           # typecheck (svelte-check); must be clean
-npm test                # build, then 57 checks against the mock Immich
+npm test                # build, then 59 checks against the mock Immich
 npm run mock-immich     # mock Immich alone, for poking at the UI by hand
+
+docker compose up -d --build   # build from source and run; no registry involved
+docker compose logs -f
 ```
 
 Always run `npm run check` and `npm test` before reporting work as done. `npm test` needs no real Immich and touches no real library.

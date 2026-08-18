@@ -47,7 +47,7 @@ cp .env.example .env
 | `REVIEW_KEEP_TAG` | no | `Review/Keep` | `/` creates a nested tag in Immich. |
 | `REVIEW_DISCARD_TAG` | no | `Review/Discard` | |
 | `PORT` | no | `3000` | Production only. |
-| `ORIGIN` | no | — | Production only; set to the address you browse to. |
+| `ORIGIN` | no | — | Not needed: `svelte.config.js` trusts all origins, because the app is LAN-only and gets reached by a mix of IPs and hostnames. |
 
 ### 3. Check the API contract against *your* server
 
@@ -85,6 +85,37 @@ npm start
 
 Then open the app from your phone at `http://<host>:5173` (dev) or `http://<host>:3000`.
 
+### 5. Or run it with Docker
+
+The image is built from source on the host, so there is nothing to pull and no registry involved:
+
+```bash
+cp .env.example .env     # then fill in IMMICH_URL and IMMICH_API_KEY
+docker compose up -d --build
+```
+
+`IMMICH_URL` has to be reachable **from inside the container**, so use the host's LAN address (`http://192.168.1.50:2283`), not `localhost`.
+
+```bash
+docker compose logs -f              # startup, resync progress, flusher activity
+docker compose ps                   # health
+docker compose up -d --build        # rebuild after a code change
+```
+
+The disposable index lands in `./data` on the host, so resetting it is still a file delete:
+
+```bash
+docker compose stop
+rm data/review.db*
+docker compose start                # logs will show "[decisions] resynced ..."
+```
+
+Notes:
+
+- The container runs as uid 1000. On Linux, `./data` must be writable by that uid (`sudo chown 1000:1000 data`); Docker Desktop on macOS handles it for you.
+- `unhealthy` means **Immich is unreachable**, not that this app has failed. It deliberately keeps accepting decisions while Immich is down and flushes them when it returns, so a red healthcheck is a pointer at Immich or the network.
+- Decisions are written to SQLite before they are sent to Immich, so stopping the container never loses one — anything unsynced is swept on the next start.
+
 ## Using it
 
 | Action | Gesture | Key |
@@ -105,7 +136,7 @@ npm test          # build, then run every suite against a mock Immich
 npm run check     # typecheck
 ```
 
-57 checks across two suites:
+59 checks across two suites:
 
 - **`test/api.test.mjs`** — queue paging and filtering, decisions becoming tags, exclusion of decided assets, undo, decision-flipping moving the tag rather than adding a second, audit mode, media proxying including `Range`/206 for video seeking, input validation, resync.
 - **`test/resilience.test.mjs`** — deleting the index and having it rebuild from the tags; decisions surviving an Immich outage and flushing on recovery; and a standing assertion that no destructive call is ever issued.
@@ -137,10 +168,14 @@ src/
     media/[id]/        preview and video proxies (forwards Range)
     healthz/           for the Docker healthcheck
 test/                  mock Immich and the suites
+Dockerfile             multi-stage build; runtime stage carries no toolchain
+docker-compose.yml     build-from-source deployment, no registry needed
 ```
 
 See [PLAN.md](./PLAN.md) for phase status and the decisions behind this design, and [CLAUDE.md](./CLAUDE.md) for the invariants to preserve when changing the code.
 
 ## Status
 
-Phase 1 (the review loop) is complete and tested against the mock. Phase 2 (a fuller filtering system) and Phase 3 (Docker packaging) are not built yet. The deck has not yet been verified in a real browser. See [PLAN.md](./PLAN.md).
+Phase 1 (the review loop) is complete and tested against the mock, and Phase 3 (Docker packaging) is built. Phase 2 (a fuller filtering system) is not started.
+
+Two things remain unverified and are worth knowing before you trust it: the deck has been rendered in headless Chrome against the mock, but **video playback, seeking and touch gestures on a real phone have not been checked**; and the app has been exercised against a real Immich only enough to catch one shape mismatch, so run the contract checks above. See [PLAN.md](./PLAN.md).

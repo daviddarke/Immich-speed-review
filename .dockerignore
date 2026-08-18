@@ -1,0 +1,14 @@
+# Keeps the build context small, and keeps .env -- which holds the Immich API
+# key -- out of the image. `COPY . .` would otherwise bake it into a layer,
+# breaking invariant 2 (the key never leaves the server side).
+node_modules
+.svelte-kit
+build
+data
+test/.tmp
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.DS_Store

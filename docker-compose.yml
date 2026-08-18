@@ -1,0 +1,25 @@
+# Build-from-source deployment: `docker compose up -d --build` needs no registry
+# and no published image. This file is the whole distribution mechanism.
+services:
+  immich-review:
+    build: .
+    container_name: immich-review
+    restart: unless-stopped
+
+    # Reuses the same .env as a local run. IMMICH_URL must be reachable from
+    # inside the container, so it is the host's LAN address -- not localhost.
+    env_file: .env
+
+    environment:
+      # Overrides whatever .env says. Inside the container the index lives on the
+      # mounted volume, never in the app directory; `environment` takes
+      # precedence over `env_file`, which is what makes this reliable.
+      REVIEW_DB_PATH: /data/review.db
+
+    ports:
+      - '3000:3000'
+
+    volumes:
+      # Bind-mounted so "delete the index" stays a plain `rm data/review.db*` on
+      # the host. On Linux the directory must be writable by uid 1000.
+      - ./data:/data
